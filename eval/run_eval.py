@@ -85,6 +85,7 @@ def main():
             rec.update(error=str(e))
             print("LỖI: %s" % e)
         results.append(rec)
+        time.sleep(3)  # nghỉ nhẹ giữa các câu để tránh rate limit
 
     with open("results.jsonl", "w", encoding="utf-8") as f:
         for rec in results:

@@ -199,13 +199,132 @@ def chat(messages, model=None, temperature=0, max_tokens=800, tools=None):
     # nếu response_format bật ngay từ vòng đầu. Anthropic (endpoint tương thích
     # OpenAI) không hỗ trợ response_format — bỏ qua, parser đã chịu được fence.
     anthropic = model.startswith("anthropic/")
-    if not tools and not anthropic:
+    gemini = model.startswith("gemini/")
+    if not tools and not anthropic and not gemini:
         payload["response_format"] = {"type": "json_object"}
     if tools:
         payload["tools"] = tools
         payload["tool_choice"] = "auto"
     t0 = time.time()
     last_err = None
+    # Gemini key dạng AQ. không work với OpenAI-compatible endpoint qua Bearer header
+    # — phải dùng ?key= query param trực tiếp trên Gemini native endpoint
+    if gemini and key.startswith("AQ."):
+        native_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent"
+        # Chuyển OpenAI messages sang Gemini native format
+        gemini_contents = []
+        system_text = None
+        for m in messages:
+            role = m.get("role", "user")
+            content = m.get("content") or ""
+            if role == "system":
+                system_text = content
+                continue
+            if role == "tool":
+                # Gemini native yêu cầu functionResponse format (không phải text thuần)
+                try:
+                    result_data = json.loads(content) if content else {}
+                    fn_name = result_data.get("tool", "kb_search")
+                except Exception:
+                    result_data = {"output": content}
+                    fn_name = "kb_search"
+                gemini_contents.append({
+                    "role": "user",
+                    "parts": [{"functionResponse": {"name": fn_name, "response": result_data}}]
+                })
+                continue
+            # assistant có thể có tool_calls
+            if m.get("_gemini_parts"):
+                gemini_contents.append({"role": "model", "parts": m["_gemini_parts"]})
+                continue
+            tc = m.get("tool_calls")
+            if tc:
+                parts = []
+                for call in tc:
+                    fn = call.get("function", {})
+                    try:
+                        fn_args = json.loads(fn.get("arguments") or "{}")
+                    except Exception:
+                        fn_args = {}
+                    parts.append({"functionCall": {"name": fn.get("name"), "args": fn_args}})
+                gemini_contents.append({"role": "model", "parts": parts})
+                continue
+            gemini_role = "model" if role == "assistant" else "user"
+            gemini_contents.append({"role": gemini_role, "parts": [{"text": content}]})
+
+        gemini_payload = {
+            "contents": gemini_contents,
+            "generationConfig": {"temperature": temperature, "maxOutputTokens": max_tokens},
+        }
+        if system_text:
+            gemini_payload["systemInstruction"] = {"parts": [{"text": system_text}]}
+        # Chuyển tools sang Gemini function declarations
+        if tools:
+            fn_decls = []
+            for t in tools:
+                fn = t.get("function", {})
+                fn_decls.append({
+                    "name": fn.get("name"),
+                    "description": fn.get("description", ""),
+                    "parameters": fn.get("parameters", {}),
+                })
+            gemini_payload["tools"] = [{"functionDeclarations": fn_decls}]
+            gemini_payload["toolConfig"] = {"functionCallingConfig": {"mode": "AUTO"}}
+
+        for attempt in range(5):
+            resp = requests.post(native_url, params={"key": key}, json=gemini_payload, timeout=120,
+                                 headers={"Content-Type": "application/json"})
+            if resp.status_code == 429:
+                wait_sec = 20 * (attempt + 1)
+                print(f" [Rate limit 429, chờ {wait_sec}s rồi thử lại (lần {attempt+1}/5)]... ", end="", flush=True)
+                time.sleep(wait_sec)
+                continue
+            if not resp.ok:
+                print(f"\n[Gemini Error {resp.status_code}]: {resp.text}\nPayload: {json.dumps(gemini_payload, ensure_ascii=False)[:300]}")
+            resp.raise_for_status()
+            try:
+                raw = resp.json()
+            except ValueError as e:
+                last_err = e
+                time.sleep(2)
+                continue
+            # Chuyển Gemini response về OpenAI format
+            candidate = raw.get("candidates", [{}])[0]
+            content_parts = candidate.get("content", {}).get("parts", [])
+            usage_meta = raw.get("usageMetadata", {})
+            usage = {
+                "prompt_tokens": usage_meta.get("promptTokenCount", 0),
+                "completion_tokens": usage_meta.get("candidatesTokenCount", 0),
+                "total_tokens": usage_meta.get("totalTokenCount", 0),
+            }
+            # Check for function calls in parts
+            fn_calls = [p for p in content_parts if "functionCall" in p]
+            text_parts = [p.get("text", "") for p in content_parts if "text" in p and not p.get("thought")]
+            if not text_parts:
+                text_parts = [p.get("text", "") for p in content_parts if "text" in p]
+            text_content = "\n".join(text_parts) if text_parts else None
+            finish = candidate.get("finishReason", "stop").lower()
+            if fn_calls:
+                # Có tool calls → chuyển sang OpenAI format
+                openai_tool_calls = []
+                for i, p in enumerate(fn_calls):
+                    fc = p["functionCall"]
+                    openai_tool_calls.append({
+                        "id": f"call_{i}",
+                        "type": "function",
+                        "function": {
+                            "name": fc.get("name"),
+                            "arguments": json.dumps(fc.get("args", {}), ensure_ascii=False),
+                        }
+                    })
+                oai_msg = {"role": "assistant", "content": None, "tool_calls": openai_tool_calls, "_gemini_parts": content_parts}
+            else:
+                oai_msg = {"role": "assistant", "content": text_content or "", "_gemini_parts": content_parts}
+            return ({"choices": [{"message": oai_msg, "finish_reason": finish}], "usage": usage},
+                    time.time() - t0)
+        raise RuntimeError(f"Gemini trả body không parse được JSON sau 3 lần thử: {last_err}")
+
+    # --- OpenAI-compatible path (mặc định cho mọi provider khác) ---
     for attempt in range(3):  # gateway/provider thỉnh thoảng trả body JSON bị cắt ngang (200 nhưng không parse được) — retry
         resp = requests.post(base_url + "/chat/completions", json=payload, timeout=120,
                              headers={"Authorization": "Bearer " + key})
