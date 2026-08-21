@@ -12,6 +12,41 @@ README này là hướng dẫn duy nhất: bước nào gõ lệnh gì, file nà
 > **File lab tổng (kim chỉ nam, có timeline + rubric chấm):** đọc kèm
 > `day21-lab-ai-evaluation-capstone.md` do lớp phát.
 
+## Thông tin nộp bài
+
+| Thông tin chung | Chi tiết |
+|---|---|
+| **Mã học viên (MHV)** | 2A202601162 |
+| **Họ và tên** | Trần Chí Hiển |
+| **Tên nhóm** | Team Moi |
+| **Case** | VLearn AI Tutor — AI Evaluation Capstone (Day 20–21) |
+
+### Danh sách thành viên & phân công Phase 4
+
+| STT | Họ và tên | MHV | Vai trò Phase 4 |
+|:---:|---|:---:|---|
+| 1 | Hồ Lương An | 2A202601332 | Code checks (`eval/code_checks.py`) — schema, citation, quote verbatim |
+| 2 | Trần Chí Hiển | 2A202601162 | LLM judge — calibrate `eval/judge_prompt.md`, đo agreement/confusion matrix |
+| 3 | Vũ Nguyễn Bảo Sơn | 2A202601116 | LLM judge — calibrate cùng Hiển, chốt nhãn vàng (golden labels) |
+
+### Đóng góp của tôi (Trần Chí Hiển) trong nhóm
+
+- Cùng Sơn phụ trách làn LLM judge (Phase 4): calibrate `eval/judge_prompt.md` qua 2 vòng —
+  vòng 1 (60% agreement, lệch do `uncertain` quá lỏng và leniency bias ở câu out-of-scope) →
+  vòng 2 (siết rành mạch rubric in-scope/out-of-scope, agreement lên 100%).
+- Cùng Sơn đối chiếu confusion matrix judge vs nhãn vàng để kết luận judge đủ tin cậy tự động
+  chấm `groundedness` và `scope_correctness`.
+- Tham gia chấm tay độc lập 25/25 scenario (`labels-hien.csv`), thuộc bên chấm `fail` ở 2 ca
+  bất đồng (sc-17, sc-18) dẫn tới việc nhóm chuẩn hóa lại rubric cho câu adversarial.
+- Cùng nhóm chốt routing map (mục 4) và verdict cuối (mục 7) trong `deliverables/REPORT.md`.
+
+### Verdict tóm tắt
+
+**Ship with Conditions (Beta Rollout).** Schema & Citation đạt 100%, Groundedness & Scope
+Adherence đạt 76% (chưa tới ngưỡng 85% để GA toàn diện). Judge calibrate xong đạt 100%
+agreement với nhãn người sau 2 vòng sửa prompt. Chi tiết: [`deliverables/REPORT.md`](deliverables/REPORT.md)
+mục 6–7.
+
 ## Cấu trúc repo
 
 | Thư mục / file | Vai trò |
